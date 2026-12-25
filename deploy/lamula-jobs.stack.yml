@@ -3,9 +3,9 @@
 # Guía completa, con el orden de pasos: docs/operacion/despliegue.md
 #
 # Despliegue de UN SOLO NODO arm64 (a1-flex, 2 CPU, 12 GB), compartido con el pipeline en vivo (D7).
-# Las imágenes jobs-api y job-runner se construyen en el propio nodo y NO se suben a ningún registro:
-# Swarm usa la imagen local (Portainer avisa de que no puede resolverla en un registro; es esperado).
-# La del runner no debe salir del nodo (licencia, docs/referencia/licencia.md).
+# Las imágenes las construye CI (.github/workflows/images.yml) y las sube a GHCR, solo arm64.
+# La del runner es un paquete PRIVADO (licencia, docs/referencia/licencia.md): Portainer necesita el
+# registro ghcr.io con credenciales (Registries > Add registry, PAT con read:packages) para descargarla.
 #
 # ─────────────────────────────────────────────────────────────────────────────────────────────────────
 # VARIABLES — se rellenan en Portainer, en «Environment variables» (o «Load variables from .env file»
@@ -14,9 +14,9 @@
 # ─────────────────────────────────────────────────────────────────────────────────────────────────────
 #
 # Imágenes
-#   JOBS_IMAGE              imagen local de jobs-api/jobs-admin        def. lamula/jobs-api:3b295f3
-#   RUNNER_IMAGE            imagen local del runner (ORPG + pipeline)  def. lamula/job-runner:3b295f3
-#   VIEWER_IMAGE            visor, la misma que nexrad_viewer          def. ghcr.io/vladimir1284/lamula-webviewer:latest
+#   JOBS_IMAGE              jobs-api/jobs-admin (público)    def. ghcr.io/vladimir1284/lamula-jobs-api:latest
+#   RUNNER_IMAGE            runner, ORPG + pipeline (PRIVADO) def. ghcr.io/vladimir1284/lamula-jobs-runner:latest
+#   VIEWER_IMAGE            visor, la de nexrad_viewer        def. ghcr.io/vladimir1284/lamula-webviewer:latest
 #
 # Postgres compartido: servicio postgres_stack_postgres (pg16), alias `postgres` en la red overlay postgres-public,
 # puerto sin publicar (solo se llega desde servicios en esa red), pg_hba scram-sha-256. max_connections=100.
@@ -74,7 +74,7 @@ x-jobs-api-env: &jobs-api-env
 
 services:
   jobs-api:
-    image: ${JOBS_IMAGE:-lamula/jobs-api:3b295f3}
+    image: ${JOBS_IMAGE:-ghcr.io/vladimir1284/lamula-jobs-api:latest}
     environment:
       <<: *jobs-api-env
       JOBS_INTERNAL_KEY: ${JOBS_INTERNAL_KEY:?falta JOBS_INTERNAL_KEY}
@@ -110,7 +110,7 @@ services:
 
   # Barrido (runners muertos, caducidad, borrado) cada 60 s, con el rol jobs_api: sin superusuario.
   jobs-sweep:
-    image: ${JOBS_IMAGE:-lamula/jobs-api:3b295f3}
+    image: ${JOBS_IMAGE:-ghcr.io/vladimir1284/lamula-jobs-api:latest}
     command: ["jobs-admin", "sweep", "--cada", "60"]
     environment:
       <<: *jobs-api-env
@@ -130,7 +130,7 @@ services:
 
   # Alarma de cola cada 5 min. Hoy solo escribe ALARMA en el log; el aviso por Telegram está pendiente de código.
   jobs-health:
-    image: ${JOBS_IMAGE:-lamula/jobs-api:3b295f3}
+    image: ${JOBS_IMAGE:-ghcr.io/vladimir1284/lamula-jobs-api:latest}
     command: ["sh", "-c", "while true; do jobs-admin health || echo \"ALARMA jobs-health $$(date -u +%FT%TZ)\"; sleep 300; done"]
     environment:
       JOBS_ADMIN_DSN: host=${PG_HOST:-postgres} port=${PG_PORT:-5432} dbname=lamula_demo user=jobs_api password=${JOBS_API_DB_PASSWORD}
@@ -142,9 +142,9 @@ services:
         limits: {cpus: "0.25", memory: 128M}
       labels: [traefik.enable=false]
 
-  # El runner: ORPG + pipeline + worker. Imagen local y PRIVADA (licencia): no subirla a ningún registro.
+  # El runner: ORPG + pipeline + worker. Imagen PRIVADA en GHCR (licencia): nunca hacer público el paquete.
   jobs-worker:
-    image: ${RUNNER_IMAGE:-lamula/job-runner:3b295f3}
+    image: ${RUNNER_IMAGE:-ghcr.io/vladimir1284/lamula-jobs-runner:latest}
     # El ENTRYPOINT heredado del ORPG ignora el CMD: este script lanza el ORPG y el supervisor del worker.
     entrypoint: ["/usr/local/bin/arrancar.sh"]
     command: ["--metricas", "/data/metricas.jsonl"]
