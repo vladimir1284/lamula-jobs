@@ -1,45 +1,105 @@
 # Pila de Docker Swarm del demo LAMULA (jobs-api, worker con ORPG, barrido, visores de jobs y de casos).
 # Se despliega desde Portainer: Stacks > Add stack > Repository > ruta `deploy/lamula-jobs.stack.yml`.
-# Las variables ${...} se rellenan en el apartado «Environment variables» de Portainer, NO en git.
 # Guía completa, con el orden de pasos: docs/operacion/despliegue.md
 #
-# Requisitos previos (todo `external`, ya existe en el Swarm o hay que crearlo):
-#   redes   traefik-public, postgres-public     (las de la infraestructura existente)
-#   volumen jobs_worker_data                    (docker volume create jobs_worker_data, en el nodo del worker)
+# Despliegue de UN SOLO NODO arm64 (a1-flex, 2 CPU, 12 GB), compartido con el pipeline en vivo (D7).
+# Las imágenes jobs-api y job-runner se construyen en el propio nodo y NO se suben a ningún registro:
+# Swarm usa la imagen local (Portainer avisa de que no puede resolverla en un registro; es esperado).
+# La del runner no debe salir del nodo (licencia, docs/referencia/licencia.md).
+#
+# ─────────────────────────────────────────────────────────────────────────────────────────────────────
+# VARIABLES — se rellenan en Portainer, en «Environment variables» (o «Load variables from .env file»
+# con una copia de deploy/lamula-jobs.env.example). NUNCA en git.
+# «obligatoria» = la pila no despliega sin ella. El resto lleva valor por defecto.
+# ─────────────────────────────────────────────────────────────────────────────────────────────────────
+#
+# Imágenes
+#   JOBS_IMAGE              imagen local de jobs-api/jobs-admin        def. lamula/jobs-api:3b295f3
+#   RUNNER_IMAGE            imagen local del runner (ORPG + pipeline)  def. lamula/job-runner:3b295f3
+#   VIEWER_IMAGE            visor, la misma que nexrad_viewer          def. ghcr.io/vladimir1284/lamula-webviewer:latest
+#
+# Postgres compartido: servicio postgres_stack_postgres (pg16), alias `postgres` en la red overlay postgres-public,
+# puerto sin publicar (solo se llega desde servicios en esa red), pg_hba scram-sha-256. max_connections=100.
+#   PG_HOST                 def. postgres
+#   PG_PORT                 def. 5432
+#   JOBS_API_DB_PASSWORD    obligatoria. Rol jobs_api en lamula_demo
+#   JOBS_RUNNER_DB_PASSWORD obligatoria. Rol jobs_runner en lamula_demo
+#   CASOS_RW_DB_PASSWORD    obligatoria. Rol casos_rw en lamula_casos (escribe el worker)
+#   CASOS_RO_DB_PASSWORD    obligatoria. Rol casos_ro en lamula_casos (lee el visor de casos)
+#
+# Claves propias — aleatorias, ≥32 bytes, DISTINTAS entre sí: `openssl rand -hex 32`
+#   JOBS_RW_SECRET          obligatoria. Deriva contraseñas de los roles de escritura de cada job
+#   JOBS_RO_SECRET          obligatoria. Deriva contraseñas de los roles de lectura (visor)
+#   JOBS_RESULT_SECRET      obligatoria. Deriva el token del enlace de resultado
+#   JOBS_INTERNAL_KEY       obligatoria. La comparten jobs-api y viewer-jobs
+#   ¡Las tres JOBS_*_SECRET no se cambian nunca con jobs vivos! Guárdalas también fuera de Portainer.
+#
+# Correo (Brevo SMTP)
+#   SMTP_HOST               def. smtp-relay.brevo.com
+#   SMTP_PORT               def. 587
+#   SMTP_USER               obligatoria. Login SMTP de Brevo (no el correo de la cuenta)
+#   SMTP_PASSWORD           obligatoria. Clave SMTP de Brevo
+#   MAIL_FROM               obligatoria. Remitente verificado en Brevo, p. ej. demo@ladetec.com
+#   ADMIN_EMAIL             obligatoria. Quien recibe las solicitudes para aprobarlas
+#
+# Cloudflare Turnstile (widget del formulario de /demo)
+#   TURNSTILE_SITE_KEY      obligatoria. Clave pública del widget
+#   TURNSTILE_SECRET        obligatoria. Clave secreta del widget
+#
+# Hostnames públicos. Traefik (v3.6, provider swarm) NO emite certificados: sirve su certificado por defecto y
+# Cloudflare termina el TLS público, como en webviewer.ladetec.com. Además todo websecure pasa por el middleware
+# cloudflare-only. Por eso cada hostname necesita en Cloudflare un registro PROXIADO (nube naranja), p. ej.
+# CNAME <host> -> webviewer.ladetec.com. Con nube gris Traefik responde 403.
+#   JOBS_HOST               def. jobs.ladetec.com    (jobs-api; solo /v1/public y /v1/requests)
+#   DEMO_HOST               def. demo.ladetec.com    (visor de jobs y formulario /demo)
+#   CASOS_HOST              def. cases.ladetec.com   (visor de casos preparados)
+#
+# Cloudflare R2 (cuenta del demo; NUNCA los buckets de producción)
+#   R2_ENDPOINT             obligatoria. https://<account_id>.r2.cloudflarestorage.com
+#   R2_ACCESS_KEY_ID        obligatoria. Token R2 con lectura/escritura sobre los tres buckets
+#   R2_SECRET_ACCESS_KEY    obligatoria.
+#   R2_BUCKET_DEMO          def. lamula-demo-raster   (COGs de jobs de clientes)
+#   R2_BUCKET_STAGING       def. lamula-demo-staging  (volúmenes Level II de entrada)
+#   R2_BUCKET_CASOS         def. lamula-casos-raster  (COGs de los casos preparados)
+#   R2_PUBLIC_HOST_DEMO     obligatoria. Hostname público de R2_BUCKET_DEMO, p. ej. demo-cog.ladetec.com
+#   R2_PUBLIC_HOST_CASOS    obligatoria. Hostname público de R2_BUCKET_CASOS, p. ej. cases-cog.ladetec.com
+#
+# Pendiente de código (no hay variables todavía): alarma por Telegram y logs a Betterstack.
+# ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
 x-jobs-api-env: &jobs-api-env
-  JOBS_RW_SECRET: ${JOBS_RW_SECRET:?falta}
-  JOBS_RO_SECRET: ${JOBS_RO_SECRET:?falta}
-  JOBS_RESULT_SECRET: ${JOBS_RESULT_SECRET:?falta}
+  JOBS_RW_SECRET: ${JOBS_RW_SECRET:?falta JOBS_RW_SECRET}
+  JOBS_RO_SECRET: ${JOBS_RO_SECRET:?falta JOBS_RO_SECRET}
+  JOBS_RESULT_SECRET: ${JOBS_RESULT_SECRET:?falta JOBS_RESULT_SECRET}
 
 services:
   jobs-api:
-    image: ${REGISTRY:?falta}/jobs-api:${JOBS_TAG:?falta}
+    image: ${JOBS_IMAGE:-lamula/jobs-api:3b295f3}
     environment:
       <<: *jobs-api-env
-      JOBS_INTERNAL_KEY: ${JOBS_INTERNAL_KEY:?falta}
-      JOBS_API_DSN: host=${PG_HOST:?falta} port=${PG_PORT:-5432} dbname=lamula_demo user=jobs_api password=${JOBS_API_DB_PASSWORD:?falta}
+      JOBS_INTERNAL_KEY: ${JOBS_INTERNAL_KEY:?falta JOBS_INTERNAL_KEY}
+      JOBS_API_DSN: host=${PG_HOST:-postgres} port=${PG_PORT:-5432} dbname=lamula_demo user=jobs_api password=${JOBS_API_DB_PASSWORD:?falta JOBS_API_DB_PASSWORD}
       SMTP_HOST: ${SMTP_HOST:-smtp-relay.brevo.com}
       SMTP_PORT: ${SMTP_PORT:-587}
-      SMTP_USER: ${SMTP_USER:?falta}
-      SMTP_PASSWORD: ${SMTP_PASSWORD:?falta}
-      MAIL_FROM: ${MAIL_FROM:?falta}
-      ADMIN_EMAIL: ${ADMIN_EMAIL:?falta}
-      PUBLIC_BASE_URL: https://${JOBS_HOST:?falta}
-      DEMO_URL: https://${DEMO_HOST:?falta}/demo
-      TURNSTILE_SECRET: ${TURNSTILE_SECRET:?falta}
+      SMTP_USER: ${SMTP_USER:?falta SMTP_USER}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:?falta SMTP_PASSWORD}
+      MAIL_FROM: ${MAIL_FROM:?falta MAIL_FROM}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:?falta ADMIN_EMAIL}
+      PUBLIC_BASE_URL: https://${JOBS_HOST:-jobs.ladetec.com}
+      DEMO_URL: https://${DEMO_HOST:-demo.ladetec.com}/demo
+      TURNSTILE_SECRET: ${TURNSTILE_SECRET:?falta TURNSTILE_SECRET}
     networks: [traefik-public, postgres-public, jobs-internal]
     deploy:
       replicas: 1
       restart_policy: {condition: on-failure, delay: 5s}
       resources:
-        limits: {cpus: "1", memory: 512M}
+        limits: {cpus: "0.5", memory: 512M}
       labels:
         - traefik.enable=true
         - traefik.docker.network=traefik-public
         # Filtro de rutas (D20): hacia fuera solo el formulario y los enlaces de revisión del dueño.
         # /v1/jobs, /v1/catalog y /v1/results NO salen: los llaman los visores por jobs-internal.
-        - traefik.http.routers.jobs-api.rule=Host(`${JOBS_HOST}`) && (PathPrefix(`/v1/public/`) || PathPrefix(`/v1/requests/`))
+        - traefik.http.routers.jobs-api.rule=Host(`${JOBS_HOST:-jobs.ladetec.com}`) && (PathPrefix(`/v1/public/`) || PathPrefix(`/v1/requests/`))
         - traefik.http.routers.jobs-api.entrypoints=websecure
         - traefik.http.routers.jobs-api.tls=true
         - traefik.http.routers.jobs-api.middlewares=jobs-api-limite
@@ -50,14 +110,14 @@ services:
 
   # Barrido (runners muertos, caducidad, borrado) cada 60 s, con el rol jobs_api: sin superusuario.
   jobs-sweep:
-    image: ${REGISTRY}/jobs-api:${JOBS_TAG}
+    image: ${JOBS_IMAGE:-lamula/jobs-api:3b295f3}
     command: ["jobs-admin", "sweep", "--cada", "60"]
     environment:
       <<: *jobs-api-env
-      JOBS_ADMIN_DSN: host=${PG_HOST} port=${PG_PORT:-5432} dbname=lamula_demo user=jobs_api password=${JOBS_API_DB_PASSWORD}
-      R2_ENDPOINT: ${R2_ENDPOINT:?falta}
-      R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:?falta}
-      R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:?falta}
+      JOBS_ADMIN_DSN: host=${PG_HOST:-postgres} port=${PG_PORT:-5432} dbname=lamula_demo user=jobs_api password=${JOBS_API_DB_PASSWORD}
+      R2_ENDPOINT: ${R2_ENDPOINT:?falta R2_ENDPOINT}
+      R2_ACCESS_KEY_ID: ${R2_ACCESS_KEY_ID:?falta R2_ACCESS_KEY_ID}
+      R2_SECRET_ACCESS_KEY: ${R2_SECRET_ACCESS_KEY:?falta R2_SECRET_ACCESS_KEY}
       R2_BUCKET: ${R2_BUCKET_DEMO:-lamula-demo-raster}
       STAGING_BUCKET: ${R2_BUCKET_STAGING:-lamula-demo-staging}
     networks: [postgres-public]
@@ -65,24 +125,26 @@ services:
       replicas: 1
       restart_policy: {condition: any, delay: 10s}
       resources:
-        limits: {cpus: "0.5", memory: 256M}
+        limits: {cpus: "0.25", memory: 256M}
+      labels: [traefik.enable=false]   # el provider swarm de Traefik expone por defecto (ver despliegue.md)
 
-  # Alarma de cola cada 5 min. De momento solo escribe en el log: el canal de aviso está sin decidir.
+  # Alarma de cola cada 5 min. Hoy solo escribe ALARMA en el log; el aviso por Telegram está pendiente de código.
   jobs-health:
-    image: ${REGISTRY}/jobs-api:${JOBS_TAG}
-    command: ["sh", "-c", "while true; do jobs-admin health || echo \"ALARMA jobs-health $(date -u +%FT%TZ)\"; sleep 300; done"]
+    image: ${JOBS_IMAGE:-lamula/jobs-api:3b295f3}
+    command: ["sh", "-c", "while true; do jobs-admin health || echo \"ALARMA jobs-health $$(date -u +%FT%TZ)\"; sleep 300; done"]
     environment:
-      JOBS_ADMIN_DSN: host=${PG_HOST} port=${PG_PORT:-5432} dbname=lamula_demo user=jobs_api password=${JOBS_API_DB_PASSWORD}
+      JOBS_ADMIN_DSN: host=${PG_HOST:-postgres} port=${PG_PORT:-5432} dbname=lamula_demo user=jobs_api password=${JOBS_API_DB_PASSWORD}
     networks: [postgres-public]
     deploy:
       replicas: 1
       restart_policy: {condition: any, delay: 10s}
       resources:
         limits: {cpus: "0.25", memory: 128M}
+      labels: [traefik.enable=false]
 
-  # El runner: ORPG + pipeline + worker. Imagen PRIVADA (licencia): no publicarla ni en un registro abierto.
+  # El runner: ORPG + pipeline + worker. Imagen local y PRIVADA (licencia): no subirla a ningún registro.
   jobs-worker:
-    image: ${REGISTRY}/job-runner:${RUNNER_TAG:?falta}
+    image: ${RUNNER_IMAGE:-lamula/job-runner:3b295f3}
     # El ENTRYPOINT heredado del ORPG ignora el CMD: este script lanza el ORPG y el supervisor del worker.
     entrypoint: ["/usr/local/bin/arrancar.sh"]
     command: ["--metricas", "/data/metricas.jsonl"]
@@ -91,8 +153,8 @@ services:
     stop_grace_period: 60s
     environment:
       <<: *jobs-api-env
-      JOBS_RUNNER_DSN: host=${PG_HOST} port=${PG_PORT:-5432} dbname=lamula_demo user=jobs_runner password=${JOBS_RUNNER_DB_PASSWORD:?falta}
-      PG_HOST: ${PG_HOST}
+      JOBS_RUNNER_DSN: host=${PG_HOST:-postgres} port=${PG_PORT:-5432} dbname=lamula_demo user=jobs_runner password=${JOBS_RUNNER_DB_PASSWORD:?falta JOBS_RUNNER_DB_PASSWORD}
+      PG_HOST: ${PG_HOST:-postgres}
       PG_PORT: ${PG_PORT:-5432}
       PG_DB: lamula_demo
       R2_ENDPOINT: ${R2_ENDPOINT}
@@ -104,57 +166,57 @@ services:
       # Casos preparados (D19): otra base, otro bucket, rol de escritura propio.
       CASOS_PG_DB: lamula_casos
       CASOS_PG_USER: casos_rw
-      CASOS_PG_PASSWORD: ${CASOS_RW_DB_PASSWORD:?falta}
+      CASOS_PG_PASSWORD: ${CASOS_RW_DB_PASSWORD:?falta CASOS_RW_DB_PASSWORD}
       CASOS_R2_BUCKET: ${R2_BUCKET_CASOS:-lamula-casos-raster}
     volumes:
       - jobs_worker_data:/data
     networks: [postgres-public]
     deploy:
-      replicas: 1   # la concurrencia son réplicas, pero cada una necesita su ORPG y su CPU: sube de una en una
+      replicas: 1   # cada réplica necesita su ORPG y su CPU: con 2 CPU en el nodo, una y no más
       restart_policy: {condition: any, delay: 10s}
       update_config: {order: stop-first}   # nunca dos ORPG a la vez sobre el mismo volumen
-      placement:
-        constraints: ["node.labels.jobs-worker == true"]   # docker node update --label-add jobs-worker=true <nodo>
       resources:
-        limits: {cpus: "2", memory: 3G}
+        # 1 CPU de 2: el otro queda para el pipeline en vivo (D7). Sin medir aún el retraso del processor.
+        limits: {cpus: "1", memory: 3G}
+      labels: [traefik.enable=false]
 
   # Visor de jobs: /demo (formulario), /j/<token> (estado y resultado). Credenciales de BD por job.
   viewer-jobs:
-    image: ${REGISTRY}/lamula-webviewer:${VIEWER_TAG:?falta}
+    image: ${VIEWER_IMAGE:-ghcr.io/vladimir1284/lamula-webviewer:latest}
     environment:
       NUXT_JOBS_API_URL: http://jobs-api:8000
       NUXT_JOBS_INTERNAL_KEY: ${JOBS_INTERNAL_KEY}
-      NUXT_PG_HOST: ${PG_HOST}
+      NUXT_PG_HOST: ${PG_HOST:-postgres}
       NUXT_PG_PORT: ${PG_PORT:-5432}
       NUXT_PG_DATABASE: lamula_demo
-      NUXT_PUBLIC_R2_BASE_URL: https://${R2_PUBLIC_HOST_DEMO:?falta}
-      NUXT_PUBLIC_CASOS_URL: https://${CASOS_HOST:?falta}
-      NUXT_PUBLIC_TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:?falta}
+      NUXT_PUBLIC_R2_BASE_URL: https://${R2_PUBLIC_HOST_DEMO:?falta R2_PUBLIC_HOST_DEMO}
+      NUXT_PUBLIC_CASOS_URL: https://${CASOS_HOST:-cases.ladetec.com}
+      NUXT_PUBLIC_TURNSTILE_SITE_KEY: ${TURNSTILE_SITE_KEY:?falta TURNSTILE_SITE_KEY}
       NUXT_PUBLIC_DEMO_JOB: "true"
     networks: [traefik-public, postgres-public, jobs-internal]
     deploy:
       replicas: 1
       restart_policy: {condition: on-failure, delay: 5s}
       resources:
-        limits: {cpus: "1", memory: 768M}
+        limits: {cpus: "0.5", memory: 768M}
       labels:
         - traefik.enable=true
         - traefik.docker.network=traefik-public
-        - traefik.http.routers.viewer-jobs.rule=Host(`${DEMO_HOST}`)
+        - traefik.http.routers.viewer-jobs.rule=Host(`${DEMO_HOST:-demo.ladetec.com}`)
         - traefik.http.routers.viewer-jobs.entrypoints=websecure
         - traefik.http.routers.viewer-jobs.tls=true
         - traefik.http.services.viewer-jobs.loadbalancer.server.port=3000
 
   # Visor de casos preparados: solo lectura sobre lamula_casos, sin «EN VIVO», sin token.
   viewer-casos:
-    image: ${REGISTRY}/lamula-webviewer:${VIEWER_TAG}
+    image: ${VIEWER_IMAGE:-ghcr.io/vladimir1284/lamula-webviewer:latest}
     environment:
-      NUXT_PG_HOST: ${PG_HOST}
+      NUXT_PG_HOST: ${PG_HOST:-postgres}
       NUXT_PG_PORT: ${PG_PORT:-5432}
       NUXT_PG_DATABASE: lamula_casos
       NUXT_PG_USER: casos_ro
-      NUXT_PG_PASSWORD: ${CASOS_RO_DB_PASSWORD:?falta}
-      NUXT_PUBLIC_R2_BASE_URL: https://${R2_PUBLIC_HOST_CASOS:?falta}
+      NUXT_PG_PASSWORD: ${CASOS_RO_DB_PASSWORD:?falta CASOS_RO_DB_PASSWORD}
+      NUXT_PUBLIC_R2_BASE_URL: https://${R2_PUBLIC_HOST_CASOS:?falta R2_PUBLIC_HOST_CASOS}
       NUXT_PUBLIC_DEMO_JOB: "true"
       NUXT_PUBLIC_CASOS_ONLY: "true"
     networks: [traefik-public, postgres-public]
@@ -162,18 +224,18 @@ services:
       replicas: 1
       restart_policy: {condition: on-failure, delay: 5s}
       resources:
-        limits: {cpus: "1", memory: 768M}
+        limits: {cpus: "0.5", memory: 768M}
       labels:
         - traefik.enable=true
         - traefik.docker.network=traefik-public
-        - traefik.http.routers.viewer-casos.rule=Host(`${CASOS_HOST}`)
+        - traefik.http.routers.viewer-casos.rule=Host(`${CASOS_HOST:-cases.ladetec.com}`)
         - traefik.http.routers.viewer-casos.entrypoints=websecure
         - traefik.http.routers.viewer-casos.tls=true
         - traefik.http.services.viewer-casos.loadbalancer.server.port=3000
 
+# Lo crea la pila (lamula-jobs_jobs_worker_data). Guarda staging, productos y logs de cada job.
 volumes:
   jobs_worker_data:
-    external: true
 
 networks:
   traefik-public:
