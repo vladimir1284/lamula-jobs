@@ -91,7 +91,7 @@ services:
     networks: [traefik-public, postgres-public, jobs-internal]
     deploy:
       replicas: 1
-      restart_policy: {condition: on-failure, delay: 5s}
+      restart_policy: {condition: any, delay: 5s}
       resources:
         limits: {cpus: "0.5", memory: 512M}
       labels:
@@ -112,6 +112,7 @@ services:
   jobs-sweep:
     image: ${JOBS_IMAGE:-ghcr.io/vladimir1284/lamula-jobs-api:latest}
     command: ["jobs-admin", "sweep", "--cada", "60"]
+    healthcheck: {disable: true}   # la imagen trae el HEALTHCHECK de jobs-api (:8000), que aquí no escucha
     environment:
       <<: *jobs-api-env
       JOBS_ADMIN_DSN: host=${PG_HOST:-postgres} port=${PG_PORT:-5432} dbname=lamula_demo user=jobs_api password=${JOBS_API_DB_PASSWORD}
@@ -131,6 +132,7 @@ services:
   # Alarma de cola cada 5 min. Hoy solo escribe ALARMA en el log; el aviso por Telegram está pendiente de código.
   jobs-health:
     image: ${JOBS_IMAGE:-ghcr.io/vladimir1284/lamula-jobs-api:latest}
+    healthcheck: {disable: true}
     command: ["sh", "-c", "while true; do jobs-admin health || echo \"ALARMA jobs-health $$(date -u +%FT%TZ)\"; sleep 300; done"]
     environment:
       JOBS_ADMIN_DSN: host=${PG_HOST:-postgres} port=${PG_PORT:-5432} dbname=lamula_demo user=jobs_api password=${JOBS_API_DB_PASSWORD}
@@ -183,6 +185,13 @@ services:
   # Visor de jobs: /demo (formulario), /j/<token> (estado y resultado). Credenciales de BD por job.
   viewer-jobs:
     image: ${VIEWER_IMAGE:-ghcr.io/vladimir1284/lamula-webviewer:latest}
+    # El HEALTHCHECK de la imagen llama a /api/health, que lee la BD con las credenciales del token del job:
+    # sin token responde error y Swarm mataba el contenedor. Aquí basta con que Nitro sirva un estático.
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://localhost:3000/favicon.ico').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 30s
+      timeout: 5s
+      retries: 3
     environment:
       NUXT_JOBS_API_URL: http://jobs-api:8000
       NUXT_JOBS_INTERNAL_KEY: ${JOBS_INTERNAL_KEY}
@@ -196,7 +205,7 @@ services:
     networks: [traefik-public, postgres-public, jobs-internal]
     deploy:
       replicas: 1
-      restart_policy: {condition: on-failure, delay: 5s}
+      restart_policy: {condition: any, delay: 5s}
       resources:
         limits: {cpus: "0.5", memory: 768M}
       labels:
@@ -222,7 +231,7 @@ services:
     networks: [traefik-public, postgres-public]
     deploy:
       replicas: 1
-      restart_policy: {condition: on-failure, delay: 5s}
+      restart_policy: {condition: any, delay: 5s}
       resources:
         limits: {cpus: "0.5", memory: 768M}
       labels:
