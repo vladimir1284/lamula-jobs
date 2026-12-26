@@ -9,9 +9,15 @@ from psycopg.rows import dict_row
 
 MIGRACIONES = Path(__file__).parent / "migrations"
 
+# Keepalive TCP en toda conexión larga. En Swarm, `postgres` es una IP virtual (IPVS) que olvida las conexiones
+# inactivas a los 900 s sin avisar: la conexión del bucle del worker pasa el job entero quieta y el UPDATE final
+# encontraba el socket cerrado (job terminado, pero sin `ready`; ver docs/referencia/despliegue-nocturno-2026-12-26.md).
+# Un paquete cada 60 s mantiene viva la entrada de IPVS.
+KEEPALIVE = dict(keepalives=1, keepalives_idle=60, keepalives_interval=10, keepalives_count=5)
+
 
 def conectar(dsn: str) -> psycopg.Connection:
-    return psycopg.connect(dsn, row_factory=dict_row, autocommit=True)
+    return psycopg.connect(dsn, row_factory=dict_row, autocommit=True, **KEEPALIVE)
 
 
 def migrar(conn: psycopg.Connection) -> list[str]:
