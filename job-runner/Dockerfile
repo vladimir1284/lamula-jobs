@@ -40,4 +40,8 @@ COPY --chmod=755 job-runner/arrancar.sh /usr/local/bin/arrancar.sh
 # Configuración de nbtcp y RPS list (F0): enlace 1 cm_tcp, tcp.conf con orpg-job, LR 1536000 (D11)
 COPY --chown=orpg:orpg job-runner/cfg/comms_link.conf job-runner/cfg/tcp.conf job-runner/cfg/rps_lamula.list /home/orpg/cfg/
 
+# /data es el volumen del worker (staging, productos, logs). Un volumen con nombre vacío copia el dueño de este
+# directorio al montarse por primera vez; sin él nace de root y el worker (orpg) no puede escribir.
+RUN mkdir -p /data && chown orpg:orpg /data
+
 USER orpg
