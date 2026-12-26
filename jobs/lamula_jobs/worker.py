@@ -28,6 +28,7 @@ from psycopg.rows import dict_row
 
 from . import queue, tenancy
 from .config import Secrets, env
+from .db import KEEPALIVE
 
 LATIDO_S = 10
 TOL_COORD = 0.001  # una milésima de grado: la precisión de change_radar.dat
@@ -165,7 +166,7 @@ class Vigilante(threading.Thread):
         self.cancelar = False
 
     def run(self) -> None:
-        with psycopg.connect(self.dsn, autocommit=True, row_factory=dict_row) as c:
+        with psycopg.connect(self.dsn, autocommit=True, row_factory=dict_row, **KEEPALIVE) as c:
             while not self.parar.wait(LATIDO_S):
                 try:
                     if queue.latir(c, self.job_id, self.runner):
@@ -297,7 +298,7 @@ def ejecutar(cfg: Cfg, rconn: psycopg.Connection, job: dict) -> str:
             return int(m[1]), int(m[2])
 
         def tras_lote() -> None:
-            with psycopg.connect(host=dst.pg_host, port=dst.pg_port, dbname=dst.pg_db, user=dst.pg_user, password=dst.pg_password, autocommit=True, row_factory=dict_row) as rw:
+            with psycopg.connect(host=dst.pg_host, port=dst.pg_port, dbname=dst.pg_db, user=dst.pg_user, password=dst.pg_password, autocommit=True, row_factory=dict_row, **KEEPALIVE) as rw:
                 compartida = job.get("destino") == "casos"
                 verificar_coordenadas(rw, icao, coordenadas_esperadas(cfg.change_radar_dat, icao), compartida)
                 # El selector de días del viewer se ancla a last_seen_at; sin esto un job histórico sale vacío.
@@ -366,7 +367,7 @@ def medir() -> dict:
 def bucle(cfg: Cfg, *, max_jobs: int | None = None, espera: float = 5.0, metricas: Path | None = None, parar: threading.Event | None = None) -> int:
     parar = parar or threading.Event()
     hechos = 0
-    with psycopg.connect(cfg.runner_dsn, autocommit=True, row_factory=dict_row) as c:
+    with psycopg.connect(cfg.runner_dsn, autocommit=True, row_factory=dict_row, **KEEPALIVE) as c:
         while not parar.is_set() and (max_jobs is None or hechos < max_jobs):
             job = queue.tomar(c, cfg.nombre)
             if job is None:
