@@ -6,7 +6,9 @@
 #
 # El runner lleva código del ORPG no redistribuible (docs/referencia/licencia.md):
 #   - Su paquete tiene que ser privado. Tras el primer push se comprueba en GitHub > Packages.
-#   - La base orpg:b24-arm64 es privada: el paquete `orpg` tiene que dar acceso de lectura a este repo
+#   - La base orpg:b24-arm64-hires es privada: es orpg:b24-arm64 con data_qual, hiresvil y hireseet
+#     nativos de arm64 (DVL 134 y EET 135; los originales solo existen para x86-64). El paquete `orpg`
+#     tiene que dar acceso de lectura a este repo
 #     (Package settings > Manage Actions access > lamula-jobs, Read).
 #   - Solo corre en push a main o a mano, nunca en pull requests: un fork no ve ni la base ni el token.
 #   - Sin caché de build compartida (type=gha): llevaría capas del ORPG fuera del registro privado.
@@ -120,7 +122,7 @@ jobs:
           context: .
           file: job-runner/Dockerfile
           build-contexts: pipeline=pipeline
-          build-args: BASE=ghcr.io/vladimir1284/orpg:b24-arm64
+          build-args: BASE=ghcr.io/vladimir1284/orpg:b24-arm64-hires
           platforms: linux/arm64
           push: true
           # Sin provenance/SBOM: el SBOM listaría el contenido de la base del ORPG.
