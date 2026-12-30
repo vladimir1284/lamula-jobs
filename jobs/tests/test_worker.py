@@ -72,12 +72,26 @@ def test_verificar_en_base_compartida_mira_solo_el_sitio_del_job(rw):
         worker.verificar_coordenadas(rw, "KEVX", (30.565, -85.921), compartida=True)
 
 
+def raster(rw, site, vol_time):
+    rw.execute("INSERT INTO products (code, mnemonic, unit, kind) VALUES (153, 'N0B', 'dBZ', 'raster') ON CONFLICT DO NOTHING")
+    rw.execute("INSERT INTO rasters (site_id, product_code, vol_time, r2_key, size_bytes, value_scale, value_offset, width, height,"
+               " cell_m, created_at) VALUES (%s, 153, %s, %s, 1, 1, 0, 1, 1, 1, 'x')", (site, vol_time, f"{site}/{vol_time}"))
+
+
+def publicar(rw, site, vol_time, reloj):
+    """Lo que deja un lote: su raster y, como hace el upsert del pipeline, `last_seen_at` con la hora de reloj."""
+    raster(rw, site, vol_time)
+    rw.execute("UPDATE radars SET last_seen_at = %s WHERE site_id = %s", (reloj, site))
+
+
 def test_last_seen_en_base_compartida_conserva_la_fecha_mas_tardia(rw):
     radar(rw, "TBW", 27.7, -82.4)
     radar(rw, "AMX", 25.6, -80.4)
-    rw.execute("UPDATE radars SET last_seen_at = '1970-01-01T00:00:00'")  # valor inicial: anterior a cualquier caso
-    worker.fijar_last_seen(rw, "KTBW", "2024-10-10T00:29:19", compartida=True)  # Milton
-    worker.fijar_last_seen(rw, "KTBW", "2022-09-28T22:54:40", compartida=True)  # Ian, corre después
+    publicar(rw, "TBW", "2024-10-10T00:29:19", "2026-12-30T12:37:00")  # Milton
+    worker.fijar_last_seen(rw, "KTBW", "2024-10-10T00:29:19", compartida=True)
+    publicar(rw, "TBW", "2022-09-28T22:54:40", "2026-12-30T14:13:37")  # Ian, corre después
+    worker.fijar_last_seen(rw, "KTBW", "2022-09-28T22:54:40", compartida=True)
+    publicar(rw, "AMX", "2017-09-10T18:24:40", "2026-12-30T08:07:45")
     worker.fijar_last_seen(rw, "KAMX", "2017-09-10T18:24:40", compartida=True)
     vistos = {r["site_id"]: r["last_seen_at"] for r in rw.execute("SELECT site_id, last_seen_at FROM radars").fetchall()}
     assert vistos["TBW"] == "2024-10-10T00:29:19"
