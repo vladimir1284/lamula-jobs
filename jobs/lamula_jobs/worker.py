@@ -223,9 +223,13 @@ def limpiar_orpg() -> None:
 
 def fijar_last_seen(rw, icao: str, fin: str, compartida: bool = False) -> None:
     """Fija `radars.last_seen_at` del sitio. En base compartida varios casos comparten radar (KTBW: Ian y
-    Milton): gana la fecha más tardía, no la del último caso que corre. ISO-8601 ordena igual como texto."""
+    Milton): gana la fecha más tardía, no la del último caso que corre. ISO-8601 ordena igual como texto.
+
+    La fecha más tardía sale de los rasters del sitio, no del valor que haya en `radars`: el pipeline acaba de
+    escribir ahí la hora de reloj del proceso (upsert con `now`), y un `GREATEST` contra ella siempre la conserva."""
     if compartida:
-        rw.execute("UPDATE radars SET last_seen_at = GREATEST(last_seen_at, %s) WHERE site_id = %s", (fin, icao[1:]))
+        rw.execute("UPDATE radars SET last_seen_at = GREATEST(%s, (SELECT max(vol_time) FROM rasters WHERE site_id = %s))"
+                   " WHERE site_id = %s", (fin, icao[1:], icao[1:]))
     else:
         rw.execute("UPDATE radars SET last_seen_at = %s WHERE site_id = %s", (fin, icao[1:]))
 
